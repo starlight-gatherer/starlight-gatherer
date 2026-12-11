@@ -1,37 +1,38 @@
 "use client";
 
+import useSWR from "swr";
 import useSWRInfinite from "swr/infinite";
 import { MasonryGrid } from "@/components/masonry-grid";
 import {
   colorFor,
   fetchApprovedMessages,
+  fetchMessagesCount,
+  yearToGeneration,
+  getSWRKey,
+  COUNT_SWR_KEY,
   type WallMessage,
 } from "@/lib/message-wall";
+import "@fontsource/lxgw-wenkai";
+import "@fontsource/lxgw-wenkai/700.css";
+import "@fontsource/lxgw-wenkai/latin-700.css";
 
-const PAGE_SIZE = 30;
-
-// SWR key 前缀：Form 提交成功后用它匹配并重验证墙的所有分页。
-export const WALL_SWR_PREFIX = "message-wall";
-
-// useSWRInfinite 的 key 生成器：返回 null 表示没有下一页。
-function getKey(
-  pageIndex: number,
-  previous: Awaited<ReturnType<typeof fetchApprovedMessages>> | null,
-) {
-  if (previous && previous.messages.length === 0) return null;
-  return [WALL_SWR_PREFIX, pageIndex + 1, PAGE_SIZE] as const;
-}
 
 /** 动态从服务端拉取已审核通过的留言 */
 export function MessageWall() {
   const { data, size, setSize, isLoading, isValidating } = useSWRInfinite(
-    getKey,
+    getSWRKey,
     ([, page, pageSize]) => fetchApprovedMessages(page, pageSize),
-    { revalidateFirstPage: true, revalidateOnFocus: false },
+    { revalidateOnFocus: true, revalidateAll: true },
   );
 
+  // 留言总数：独立的轻量 count 接口，SWR 管理。
+  const { data: totalCount } = useSWR(COUNT_SWR_KEY, fetchMessagesCount, {
+    revalidateOnFocus: true,
+  });
+
   const pages = data ?? [];
-  const count = pages[0]?.count ?? 0;
+  // 总数优先用 count 接口；未就绪时回退到列表响应里的 count。
+  const count = totalCount ?? pages[0]?.count ?? 0;
 
   // 跨页去重（审核/新留言导致的位移可能造成重复）
   const seen = new Set<string>();
@@ -91,7 +92,8 @@ export function MessageWall() {
 function MessageCard({ message }: { message: WallMessage }) {
   const color = colorFor(message.colorKey);
   // 由 id 推导稳定的轻微旋转角度，营造手贴感
-  const tilt = (hashCode(message.id) % 5) - 2; // -2..2 deg
+  const tilt = (hashCode(message.id) % 3) - 1; // -1..1 deg
+  const generation = yearToGeneration(message.joinYear);
 
   return (
     <article
@@ -99,10 +101,10 @@ function MessageCard({ message }: { message: WallMessage }) {
       style={{
         borderLeft: `4px solid ${color.hex}`,
         transform: `rotate(${tilt}deg)`,
-        fontFamily: "var(--font-handwrite)",
+        fontFamily: "LXGW WenKai",
       }}
     >
-      <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed text-slate-700">
+      <p className="font-bold whitespace-pre-wrap break-words text-[15px] leading-relaxed text-slate-700">
         {message.content}
       </p>
       <div className="mt-4 flex items-center justify-between">
@@ -112,6 +114,9 @@ function MessageCard({ message }: { message: WallMessage }) {
             style={{ background: color.hex }}
           />
           {message.nick}
+          {generation !== null && (
+            <span className="font-medium text-slate-300">· {generation}期生</span>
+          )}
         </span>
         <time className="text-[11px] font-medium text-slate-300">
           {formatTime(message.time)}

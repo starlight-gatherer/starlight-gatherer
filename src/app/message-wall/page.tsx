@@ -51,7 +51,7 @@ export default function MessageWallPage() {
       </section>
 
       <div
-        className="mt-10 flex items-center justify-center gap-3 sm:gap-4"
+        className="mt-10 flex items-center justify-center gap-3 sm:gap-4 pb-16"
         aria-hidden
       >
         {STARLIGHT_COLORS.map((c) => (

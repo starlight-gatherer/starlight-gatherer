@@ -2,14 +2,25 @@
 
 import { useState } from "react";
 import { useSWRConfig } from "swr";
-import { STARLIGHT_COLORS, submitMessage } from "@/lib/message-wall";
-import { WALL_SWR_PREFIX } from "./message-wall";
+import { unstable_serialize } from "swr/infinite"
+import {
+  STARLIGHT_COLORS,
+  submitMessage,
+  JOIN_YEAR_DEFAULT,
+  yearToGeneration,
+  getSWRKey, COUNT_SWR_KEY,
+} from "@/lib/message-wall";
 import { cn } from "@/lib/utils";
 
 const NICK_MAX = 24;
-const CONTENT_MAX = 140;
+const CONTENT_MAX = 320;
 const NICK_DEFAULT = "舞台创造科";
 
+const CURRENT_YEAR = new Date().getFullYear();
+const JOIN_YEARS: number[] = Array.from(
+  { length: CURRENT_YEAR - 2017 + 1 },
+  (_, i) => CURRENT_YEAR - i,
+);
 
 export function MessageForm() {
   const { mutate } = useSWRConfig();
@@ -17,12 +28,11 @@ export function MessageForm() {
   const [nick, setNick] = useState("");
   const [content, setContent] = useState("");
   const [colorKey, setColorKey] = useState(STARLIGHT_COLORS[0].key);
+  const [joinYear, setJoinYear] = useState<number>(JOIN_YEAR_DEFAULT);
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<
     { type: "ok" | "pending" | "error"; text: string } | null
   >(null);
-  // honeypot：正常用户看不到、不会填；被填即丢弃
-  const [trap, setTrap] = useState("");
 
   const nickTrim = nick.trim();
   const contentTrim = content.trim();
@@ -32,22 +42,16 @@ export function MessageForm() {
     contentTrim.length <= CONTENT_MAX &&
     !submitting;
 
-  // 让 MessageWall 的所有 SWR 分页失效并重新拉取
+  // 让 MessageWall 的所有 SWR 分页与总数失效并重新拉取
   const refreshWall = () =>
-    mutate(
-      (key) => Array.isArray(key) && key[0] === WALL_SWR_PREFIX,
-      undefined,
-      { revalidate: true },
-    );
+    Promise.all([
+      mutate(unstable_serialize(getSWRKey), undefined, { revalidate: true }),
+      mutate(COUNT_SWR_KEY),
+    ]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!canSubmit) return;
-    if (trap) {
-      // 机器人，假装成功
-      setNotice({ type: "ok", text: "留言已提交。" });
-      return;
-    }
 
     setSubmitting(true);
     setNotice(null);
@@ -56,6 +60,7 @@ export function MessageForm() {
         nick: nickTrim || NICK_DEFAULT,
         content: contentTrim,
         colorKey,
+        joinYear,
       });
 
       if (result.status === "approved") {
@@ -120,12 +125,12 @@ export function MessageForm() {
         value={content}
         onChange={(e) => setContent(e.target.value)}
         rows={4}
-        placeholder="あなたにとって「スタァライト」とは……?"
+        placeholder="谈谈你和少歌的故事"
         className="mt-2 w-full resize-none rounded-xl border border-slate-200 px-4 py-3 text-slate-700 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
       />
 
       {/* 应援色 */}
-      <div className="mt-5 flex flex-wrap gap-3">
+      <div className="mt-4 flex flex-wrap gap-3">
         {STARLIGHT_COLORS.map((c) => {
           const active = c.key === colorKey;
           return (
@@ -136,7 +141,7 @@ export function MessageForm() {
               title={c.name}
               aria-label={c.name}
               className={cn(
-                "h-8 w-8 rounded-full ring-2 ring-offset-2 transition-transform",
+                "h-6 w-6 rounded-full ring-2 ring-offset-2 transition-transform",
                 active
                   ? "scale-110 ring-slate-400"
                   : "ring-transparent hover:scale-105",
@@ -147,16 +152,26 @@ export function MessageForm() {
         })}
       </div>
 
-      {/* honeypot：屏外隐藏 */}
-      <input
-        type="text"
-        tabIndex={-1}
-        autoComplete="off"
-        value={trap}
-        onChange={(e) => setTrap(e.target.value)}
-        className="absolute left-[-9999px] h-0 w-0 opacity-0"
-        aria-hidden
-      />
+      {/* 入坑年份 */}
+      <label className="mt-5 block text-sm font-bold text-slate-600 mb-2">
+        你的入坑年份
+      </label>
+      <div className="flex items-center gap-3">
+        <select
+          value={joinYear}
+          onChange={(e) => setJoinYear(Number(e.target.value))}
+          className="rounded-xl border border-slate-200 px-4 py-2.5 text-slate-700 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
+        >
+          {JOIN_YEARS.map((y) => (
+            <option key={y} value={y}>
+              {y} 年
+            </option>
+          ))}
+        </select>
+        <span className="text-sm font-medium text-slate-400">
+          {gen(joinYear)}
+        </span>
+      </div>
 
       <div className="mt-6 flex items-center gap-4">
         <button
@@ -181,4 +196,10 @@ export function MessageForm() {
       </div>
     </form>
   );
+}
+
+// 年份 → 「XX 期生」展示文案
+function gen(year: number): string {
+  const g = yearToGeneration(year);
+  return g ? `${g} 期生` : "";
 }

@@ -64,3 +64,14 @@ model ApiKey {
   lastUsedAt  DateTime?
   createdAt   DateTime  @default(now())
 }
+
+// 留言墙展示元数据：颜色 + 入坑年份，按 Waline 评论 id 关联。
+// 评论正文/审核/存储仍在 Waline；此表只承载站内展示所需的附加字段。
+model MessageMeta {
+  id        Int      @id @default(autoincrement())
+  walineId  String   @unique // Waline 评论 objectId
+  color     String?  // 九色之一的 key（colorFor 兜底默认色）
+  joinYear  Int?     // 用户入坑年份（如 2018）
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

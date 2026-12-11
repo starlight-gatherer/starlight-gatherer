@@ -1,12 +1,22 @@
 // 留言墙（/message-wall）共享逻辑：九九组九色调色板 + Waline 评论 API 封装。
 //
-// 评论统一存储在自部署的 Waline 服务端，按固定 path `/message-wall` 归并。
+// 评论正文统一存储在自部署的 Waline 服务端，按固定 path `/message-wall` 归并。
 // 公开 GET 仅返回审核通过（approved）的评论；提交后若被判 waiting/spam 则不在列表中。
 //
-// 颜色：用户在表单选择的应援色 key 写入评论的 `link` 字段（Waline 的自由文本字段），
-// 随公开 API 原样返回，用于卡片描边着色。
+// 展示元数据（颜色、入坑年份）不再借用 Waline 的 link 字段，而是存在项目自己的
+// MessageMeta 表，按 Waline 评论 id 关联，经站内 /api/v1/message-meta 读写。
+// 投稿流程：前端先直连 Waline（保留其接口防刷）→ 拿到评论 id → 调站内接口写 meta。
 
 export const WALINE_PATH = "/message-wall";
+
+/** 入坑年份默认值（2018 → 99 期生） */
+export const JOIN_YEAR_DEFAULT = 2018;
+
+/** 入坑年份换算为「期生」：期数 = 99 + (年份 − 2018)，越晚入坑期数越大。 */
+export function yearToGeneration(year: number | null | undefined): number | null {
+  if (typeof year !== "number" || !Number.isFinite(year)) return null;
+  return 99 + (year - JOIN_YEAR_DEFAULT);
+}
 
 /** Waline 服务端地址，来自环境变量；末尾不带斜杠 */
 export function getWalineServerURL(): string {
@@ -50,6 +60,8 @@ export interface WallMessage {
   nick: string;
   content: string;
   colorKey: string;
+  /** 入坑年份（来自 MessageMeta，可空） */
+  joinYear: number | null;
   /** 创建时间 epoch ms（0 表示未知） */
   time: number;
 }
@@ -58,7 +70,6 @@ export interface WallMessage {
 interface WalineComment {
   objectId: string | number;
   nick?: string;
-  link?: string;
   comment?: string; // 已渲染的 HTML（匿名访客只拿到这个）
   orig?: string; // 原始 markdown 文本（仅登录用户/管理员返回）
   time?: number; // 创建时间 epoch ms（匿名访客拿到的字段）
@@ -76,7 +87,17 @@ interface WalineListResponse {
   };
 }
 
-function toWallMessage(c: WalineComment): WallMessage {
+// 站内 meta 接口返回的单条
+interface MessageMetaItem {
+  color: string | null;
+  joinYear: number | null;
+}
+
+// 把 Waline 评论 + 本地 meta 合并为展示用留言；meta 缺失则兜底默认色 / 年份空。
+function toWallMessage(
+  c: WalineComment,
+  meta?: MessageMetaItem,
+): WallMessage {
   // 匿名访客只拿到渲染后的 HTML（comment），去标签得到纯文本；
   // 登录用户/管理员另有 orig 原始文本，优先使用。
   const raw = c.orig ?? (c.comment ? c.comment.replace(/<[^>]*>/g, "") : "");
@@ -90,9 +111,30 @@ function toWallMessage(c: WalineComment): WallMessage {
     id: String(c.objectId),
     nick: c.nick?.trim() || "舞台创造科",
     content: raw.trim(),
-    colorKey: colorFor(c.link).key,
+    colorKey: colorFor(meta?.color).key,
+    joinYear: meta?.joinYear ?? null,
     time,
   };
+}
+
+// 批量拉取本地 meta（颜色 / 入坑年份），按 walineId 索引。失败返回空表（兜底）。
+async function fetchMetaMap(
+  ids: string[],
+): Promise<Record<string, MessageMetaItem>> {
+  if (ids.length === 0) return {};
+  try {
+    const res = await fetch(
+      `/api/v1/message-meta?ids=${encodeURIComponent(ids.join(","))}`,
+      { cache: "no-store" },
+    );
+    if (!res.ok) return {};
+    const json = (await res.json()) as {
+      items?: Record<string, MessageMetaItem>;
+    };
+    return json.items ?? {};
+  } catch {
+    return {};
+  }
 }
 
 export interface FetchMessagesResult {
@@ -130,17 +172,58 @@ export async function fetchApprovedMessages(
     throw new Error(`Waline list error: ${json.errmsg ?? "unknown"}`);
   }
 
+  const comments = json.data.data;
+  // 批量取本地 meta 并 join；meta 缺失自动兜底默认色 / 年份空。
+  const metaMap = await fetchMetaMap(comments.map((c) => String(c.objectId)));
+
   return {
-    messages: json.data.data.map(toWallMessage),
+    messages: comments.map((c) => toWallMessage(c, metaMap[String(c.objectId)])),
     count: json.data.count,
     pageSize: json.data.pageSize,
   };
+}
+
+// Waline count 接口（GET /api/comment?type=count）的返回。
+// 单个 url 时 data 为数字；多个逗号分隔 url 时为数字数组。
+interface WalineCountResponse {
+  errno: number;
+  errmsg?: string;
+  data?: number | number[];
+}
+
+/**
+ * 仅拉取留言总数（轻量，不带正文）。
+ * 走 Waline 的 count 接口：GET /api/comment?type=count&url=<path>。
+ * 未配置服务端时返回 0。
+ */
+export async function fetchMessagesCount(): Promise<number> {
+  const base = getWalineServerURL();
+  if (!base) return 0;
+
+  const url =
+    `${base}/api/comment?type=count` +
+    `&url=${encodeURIComponent(WALINE_PATH)}`;
+
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`Waline count failed: ${res.status}`);
+  }
+
+  const json = (await res.json()) as WalineCountResponse;
+  if (json.errno !== 0) {
+    throw new Error(`Waline count error: ${json.errmsg ?? "unknown"}`);
+  }
+
+  // 单 url 直接是数字；数组取首个。
+  const data = json.data;
+  return Array.isArray(data) ? data[0] ?? 0 : data ?? 0;
 }
 
 export interface SubmitMessageInput {
   nick: string;
   content: string;
   colorKey: string;
+  joinYear: number | null;
 }
 
 export interface SubmitMessageResult {
@@ -149,7 +232,29 @@ export interface SubmitMessageResult {
   message?: WallMessage;
 }
 
-/** 提交一条留言到 Waline（客户端调用） */
+// 写入站内 meta（颜色 / 入坑年份）。非关键路径：失败不抛出，仅返回 false。
+async function postMessageMeta(
+  walineId: string,
+  colorKey: string,
+  joinYear: number | null,
+): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/v1/message-meta`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ walineId, color: colorKey, joinYear }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 提交一条留言：
+ * 1) 前端直连 Waline 提交评论（保留 Waline 的接口防刷），拿到评论 id 与审核状态。
+ * 2) 用该 id 调站内接口写 meta（颜色 / 入坑年份）。meta 失败不影响评论本身。
+ */
 export async function submitMessage(
   input: SubmitMessageInput,
 ): Promise<SubmitMessageResult> {
@@ -165,7 +270,6 @@ export async function submitMessage(
       url: WALINE_PATH,
       comment: input.content,
       nick: input.nick,
-      link: input.colorKey, // 应援色 key 随评论保存
       ua: typeof navigator !== "undefined" ? navigator.userAgent : "",
     }),
   });
@@ -184,9 +288,38 @@ export async function submitMessage(
     throw new Error(json.errmsg || "提交失败");
   }
 
-  const status = (json.data?.status as SubmitMessageResult["status"]) ?? "unknown";
-  return {
-    status,
-    message: json.data ? toWallMessage(json.data) : undefined,
-  };
+  const status =
+    (json.data?.status as SubmitMessageResult["status"]) ?? "unknown";
+
+  // 第二步：写 meta（即便 waiting/spam 也写，待审通过后展示即正确）
+  const walineId = json.data ? String(json.data.objectId) : "";
+  if (walineId) {
+    await postMessageMeta(walineId, input.colorKey, input.joinYear);
+  }
+
+  // 用刚写入的 meta 合成展示对象（approved 时前端可乐观使用）
+  const message = json.data
+    ? toWallMessage(json.data, {
+        color: input.colorKey,
+        joinYear: input.joinYear,
+      })
+    : undefined;
+
+  return { status, message };
+}
+
+// SWR key 前缀：Form 提交成功后用它匹配并重验证所有分页。
+const WALL_SWR_PREFIX = "message-wall";
+const PAGE_SIZE = 30;
+
+// 留言总数的 SWR key（独立于分页列表，供计数展示用）。
+export const COUNT_SWR_KEY = "message-wall-count";
+
+// useSWRInfinite 的 key 生成器：返回 null 表示没有下一页。
+export function getSWRKey(
+  pageIndex: number,
+  previous: Awaited<ReturnType<typeof fetchApprovedMessages>> | null,
+) {
+  if (previous && previous.messages.length === 0) return null;
+  return [WALL_SWR_PREFIX, pageIndex + 1, PAGE_SIZE] as const;
 }
