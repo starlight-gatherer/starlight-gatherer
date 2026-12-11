@@ -270,6 +270,8 @@ export async function submitMessage(
       url: WALINE_PATH,
       comment: input.content,
       nick: input.nick,
+      // Waline 的头像模板要求 mail 是字符串。
+      mail: "",
       ua: typeof navigator !== "undefined" ? navigator.userAgent : "",
     }),
   });
