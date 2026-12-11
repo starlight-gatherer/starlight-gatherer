@@ -4,7 +4,7 @@ const NAV_ITEMS = [
   { href: "/", label: "首页" },
   { href: "/timeline", label: "时间线" },
   { href: "/music", label: "音乐" },
-  { href: "/message-wall", label: "九周年" },
+  { href: "/message-wall", label: "留言墙" },
   { href: "/about", label: "关于" },
 ];
 
