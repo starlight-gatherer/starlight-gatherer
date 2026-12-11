@@ -1,8 +1,8 @@
 "use client";
 
+import { useLayoutEffect, useRef } from "react";
 import useSWR from "swr";
 import useSWRInfinite from "swr/infinite";
-import { MasonryGrid } from "@/components/masonry-grid";
 import {
   colorFor,
   fetchApprovedMessages,
@@ -65,13 +65,7 @@ export function MessageWall() {
 
   return (
     <>
-      <MasonryGrid>
-        {messages.map((m) => (
-          <div key={m.id} className="break-inside-avoid mb-5">
-            <MessageCard message={m} />
-          </div>
-        ))}
-      </MasonryGrid>
+      <MessageStickers messages={messages} />
 
       {hasMore && (
         <div className="text-center mt-12">
@@ -88,6 +82,66 @@ export function MessageWall() {
   );
 }
 
+function MessageStickers({ messages }: { messages: WallMessage[] }) {
+  const wallRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const wall = wallRef.current;
+    if (!wall) return;
+
+    const stickers = Array.from(wall.children) as HTMLElement[];
+
+    const placeStickers = () => {
+      const columnCount = Number(
+        getComputedStyle(wall).getPropertyValue("--sticker-columns"),
+      );
+      if (columnCount < 2) return;
+
+      const columnBottoms = Array<number>(columnCount).fill(0);
+      const heights = stickers.map((sticker) => sticker.getBoundingClientRect().height);
+
+      for (const [index, sticker] of stickers.entries()) {
+        let column = 0;
+        for (let candidate = 1; candidate < columnCount; candidate++) {
+          if (columnBottoms[candidate] < columnBottoms[column]) {
+            column = candidate;
+          }
+        }
+
+        sticker.style.setProperty("--sticker-column", String(column + 1));
+        sticker.style.setProperty("--sticker-offset", `${columnBottoms[column]}px`);
+        columnBottoms[column] += heights[index];
+      }
+    };
+
+    placeStickers();
+    const observer = new ResizeObserver(placeStickers);
+    for (const sticker of stickers) {
+      observer.observe(sticker, { box: "border-box" });
+    }
+
+    return () => observer.disconnect();
+  }, [messages]);
+
+  return (
+    <div
+      ref={wallRef}
+      className="grid grid-cols-[repeat(var(--sticker-columns),minmax(0,1fr))] gap-x-4
+        [--sticker-columns:1] sm:[--sticker-columns:2] lg:[--sticker-columns:3]"
+    >
+      {messages.map((message) => (
+        <div
+          key={message.id}
+          className="self-start pb-8 sm:row-start-1 sm:mt-(--sticker-offset)
+            sm:col-start-[min(var(--sticker-column,1),var(--sticker-columns))]"
+        >
+          <MessageCard message={message} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // ── 单条留言纸条卡片 ──────────────────────────────────────
 function MessageCard({ message }: { message: WallMessage }) {
   const color = colorFor(message.colorKey);
@@ -97,7 +151,7 @@ function MessageCard({ message }: { message: WallMessage }) {
 
   return (
     <article
-      className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-100 transition-transform hover:-translate-y-0.5"
+      className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-100 transition-transform hover:-translate-y-0.5"
       style={{
         borderLeft: `4px solid ${color.hex}`,
         transform: `rotate(${tilt}deg)`,
@@ -107,15 +161,15 @@ function MessageCard({ message }: { message: WallMessage }) {
       <p className="font-bold whitespace-pre-wrap break-words text-[15px] leading-relaxed text-slate-700">
         {message.content}
       </p>
-      <div className="mt-4 flex items-center justify-between">
-        <span className="flex items-center gap-2 text-sm font-bold text-slate-500">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span className="flex min-w-0 items-center gap-2 text-sm font-bold text-slate-500">
           <span
-            className="inline-block h-2.5 w-2.5 rounded-full"
+            className="h-2.5 w-2.5 shrink-0 rounded-full"
             style={{ background: color.hex }}
           />
-          {message.nick}
+          <span className="wrap-anywhere">{message.nick}</span>
           {generation !== null && (
-            <span className="font-medium text-slate-300">· {generation}期生</span>
+            <span className="shrink-0 font-medium text-slate-300">· {generation}期生</span>
           )}
         </span>
         <time className="text-[11px] font-medium text-slate-300">
